@@ -1,4 +1,7 @@
-.commandcode/
+# Command Code local state (skills are tracked, see below)
+.commandcode/settings.json
+.commandcode/settings.local.json
+.commandcode/taste/
 
 node_modules/
 .env
