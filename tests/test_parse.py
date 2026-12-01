@@ -1,7 +1,9 @@
 import pathlib
 from decimal import Decimal
 
-from books_crawler.parse import Book, parse_page
+import pytest
+
+from books_crawler.parse import Book, ParseError, parse_page
 
 BASE = "https://books.toscrape.com/"
 FIXTURES = pathlib.Path(__file__).parent / "fixtures"
@@ -40,3 +42,41 @@ def test_ratings_are_one_to_five():
     books = parse_page(read("page-1.html"), BASE).books
     assert {b.rating for b in books} <= {1, 2, 3, 4, 5}
     assert max(b.rating for b in books) == 5
+
+
+PAGE_2 = "https://books.toscrape.com/catalogue/page-2.html"
+PAGE_50 = "https://books.toscrape.com/catalogue/page-50.html"
+
+CARD = """<article class="product_pod">
+<h3><a href="catalogue/x_1/index.html" title="X">X</a></h3>
+<p class="star-rating Three"></p>
+<p class="price_color">{price}</p>
+<p class="instock availability">In stock</p>
+</article>"""
+
+
+def test_next_url_from_root_page():
+    assert parse_page(read("page-1.html"), BASE).next_url == PAGE_2
+
+
+def test_next_url_resolves_relative_to_current_page():
+    assert parse_page(read("page-2.html"), PAGE_2).next_url == (
+        "https://books.toscrape.com/catalogue/page-3.html"
+    )
+
+
+def test_last_page_has_no_next_url():
+    assert parse_page(read("page-50.html"), PAGE_50).next_url is None
+
+
+def test_page_without_cards_raises():
+    with pytest.raises(ParseError) as excinfo:
+        parse_page("<html><body>no products here</body></html>", BASE)
+    assert excinfo.value.page_url == BASE
+
+
+def test_bad_price_raises_with_page_url():
+    with pytest.raises(ParseError) as excinfo:
+        parse_page(CARD.format(price="not a price"), BASE)
+    assert "price" in str(excinfo.value)
+    assert excinfo.value.page_url == BASE
