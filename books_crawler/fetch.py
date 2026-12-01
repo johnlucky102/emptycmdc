@@ -1,13 +1,21 @@
 """Minimal HTTP client for books.toscrape.com.
 
 The client owns everything about *how* a page is requested: the user agent it
-identifies itself with, the request timeout, the UTF-8 decoding of the body, and
-the politeness delay between two consecutive requests.
+identifies itself with, the request timeout, the UTF-8 decoding of the body, the
+politeness delay between two consecutive requests, and how transient failures
+are retried.
 """
 
 import time
 
 import requests
+
+#: How many times one URL is attempted before giving up.
+MAX_ATTEMPTS = 3
+
+#: Wait before the second and third attempt. Backoff replaces the politeness
+#: delay for that attempt, it is never added on top of it.
+RETRY_BACKOFF = (1.0, 2.0)
 
 
 class FetchError(Exception):
@@ -45,17 +53,47 @@ class HttpClient:
         least ``delay`` seconds have passed since the previous response was
         received, so the delay is never applied twice in a row nor added on top
         of a wait that already covered it.
+
+        Timeouts, network errors and 5xx responses are transient: they are
+        retried up to ``MAX_ATTEMPTS`` times, with ``RETRY_BACKOFF`` replacing
+        the politeness delay for the retried attempts. 4xx responses are not
+        retried. When every attempt fails a :class:`FetchError` reports the URL
+        and the last status/message.
         """
         if self._last_end is not None:
             wait = self.delay - (self.clock() - self._last_end)
             if wait > 0:
                 self.sleep(wait)
 
-        response = self.session.get(
-            url,
-            headers={"User-Agent": self.user_agent},
-            timeout=self.timeout,
-        )
-        self._last_end = self.clock()
+        last_failure = ""
+        for attempt in range(MAX_ATTEMPTS):
+            if attempt:
+                self.sleep(RETRY_BACKOFF[attempt - 1])
 
-        return response.content.decode("utf-8")
+            try:
+                response = self.session.get(
+                    url,
+                    headers={"User-Agent": self.user_agent},
+                    timeout=self.timeout,
+                )
+            except requests.RequestException as exc:
+                last_failure = f"{type(exc).__name__}: {exc}"
+                continue
+            finally:
+                # Politeness for the *next* call is measured from the end of the
+                # last attempt, whether that attempt succeeded or failed.
+                self._last_end = self.clock()
+
+            status = response.status_code
+            if status >= 500:
+                last_failure = f"status {status}"
+                continue
+            if status >= 400:
+                raise FetchError(f"GET {url} failed with status {status}")
+
+            return response.content.decode("utf-8")
+
+        raise FetchError(
+            f"GET {url} failed after {MAX_ATTEMPTS} attempts: {last_failure}"
+        )
+

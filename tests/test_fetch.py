@@ -1,4 +1,5 @@
 import pytest
+import requests
 
 from books_crawler.fetch import FetchError, HttpClient
 
@@ -67,3 +68,41 @@ def test_no_wait_when_enough_time_passed():
     clock.value = 2.0
     client.get("https://example.test/2")
     assert slept == []
+
+
+def test_retries_three_attempts_with_backoff():
+    slept = []
+    session = FakeSession(
+        requests.ConnectionError("boom"), requests.Timeout("slow"), FakeResponse(b"ok")
+    )
+    client = HttpClient(
+        UA, session=session, sleep=slept.append, clock=FakeClock()
+    )
+    assert client.get("https://example.test/") == "ok"
+    assert len(session.calls) == 3
+    assert slept == [1, 2]
+
+
+def test_gives_up_after_three_attempts():
+    session = FakeSession(*[requests.Timeout("slow")] * 3)
+    client = HttpClient(UA, session=session, sleep=lambda s: None, clock=FakeClock())
+    with pytest.raises(FetchError):
+        client.get("https://example.test/")
+    assert len(session.calls) == 3
+
+
+def test_404_is_not_retried():
+    session = FakeSession(FakeResponse(b"nope", status_code=404))
+    client = HttpClient(UA, session=session, sleep=lambda s: None, clock=FakeClock())
+    with pytest.raises(FetchError) as excinfo:
+        client.get("https://example.test/missing")
+    assert len(session.calls) == 1
+    assert "404" in str(excinfo.value)
+    assert "https://example.test/missing" in str(excinfo.value)
+
+
+def test_500_is_retried():
+    session = FakeSession(FakeResponse(b"", status_code=500), FakeResponse(b"ok"))
+    client = HttpClient(UA, session=session, sleep=lambda s: None, clock=FakeClock())
+    assert client.get("https://example.test/") == "ok"
+    assert len(session.calls) == 2
