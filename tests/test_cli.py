@@ -1,4 +1,5 @@
 import csv
+import re
 
 from books_crawler.cli import main
 from books_crawler.crawl import BASE_URL
@@ -33,9 +34,17 @@ def test_fetch_error_keeps_written_rows(tmp_path, capsys):
     code = main(["--pages", "50", "--out", str(out)], client_factory=failing_chain)
     assert code == 1
     assert len(rows_in(out)) == 20
-    err = capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    err = captured.err
     assert "20" in err
     assert PAGE_2_URL in err
+    # The crawl progress line also mentions "20" ("page 1/50 · 20 books"), so the
+    # bare number above pins nothing. These pin the CLI's own message: only the
+    # FetchError branch of main() can produce this text.
+    assert "Đã lưu 20 dòng." in err
+    assert "Lỗi tại" in err
+    assert f"Lỗi tại {PAGE_2_URL}" in err
 
 
 def test_short_chain_is_reported(tmp_path, capsys):
@@ -43,7 +52,14 @@ def test_short_chain_is_reported(tmp_path, capsys):
     code = main(["--pages", "50", "--out", str(out)], client_factory=chain)
     assert code == 1
     assert len(rows_in(out)) == 60
-    assert "3/50" in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    err = captured.err
+    assert "3/50" in err
+    # "3/50" arrives from the progress line too ("page 3/50 · 60 books"), so the
+    # ShortCrawlError message itself needs pinning by its own wording.
+    assert "Đã lưu 60 dòng." in err
+    assert "chỉ crawl được 3/50 trang" in err
 
 
 def test_parse_error_reports_page_url(tmp_path, capsys):
@@ -51,7 +67,46 @@ def test_parse_error_reports_page_url(tmp_path, capsys):
     out = tmp_path / "books.csv"
     code = main(["--pages", "1", "--out", str(out)], client_factory=lambda: broken)
     assert code == 1
-    assert BASE_URL in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    err = captured.err
+    assert BASE_URL in err
+    # Nothing was written before the failure, so the count must be exactly 0 and
+    # the failure must be located by a "Lỗi tại" message, not by a page URL that
+    # happens to appear in some other line.
+    assert "Đã lưu 0 dòng." in err
+    assert "Lỗi tại" in err
+    assert f"Lỗi tại {BASE_URL}" in err
+
+
+def error_runs(tmp_path, capsys):
+    """Run the three failing crawls and yield ``(out_path, captured)`` for each.
+
+    Kept out of the test bodies so the shared stdout/row-count expectations are
+    checked against every error path at once.
+    """
+
+    def broken() -> FakeClient:
+        return FakeClient({BASE_URL: "<html><body>changed</body></html>"})
+
+    runs = [("50", failing_chain), ("50", chain), ("1", broken)]
+    for index, (pages, factory) in enumerate(runs):
+        out = tmp_path / f"books-{index}.csv"
+        code = main(["--pages", pages, "--out", str(out)], client_factory=factory)
+        assert code == 1
+        yield out, capsys.readouterr()
+
+
+def test_error_paths_write_to_stderr_only(tmp_path, capsys):
+    for _out, captured in error_runs(tmp_path, capsys):
+        assert captured.out == ""
+
+
+def test_error_message_row_count_matches_rows_on_disk(tmp_path, capsys):
+    for out, captured in error_runs(tmp_path, capsys):
+        reported = re.search(r"Đã lưu (\d+) dòng\.", captured.err)
+        assert reported is not None, captured.err
+        assert int(reported.group(1)) == len(rows_in(out))
 
 
 def test_writes_csv_with_header_and_rows(tmp_path):
