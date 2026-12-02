@@ -19,7 +19,15 @@ RETRY_BACKOFF = (1.0, 2.0)
 
 
 class FetchError(Exception):
-    """Raised when a page cannot be fetched."""
+    """Raised when a page cannot be fetched.
+
+    ``url`` is the URL that failed, kept as an attribute so callers can report
+    it without parsing the message.
+    """
+
+    def __init__(self, message: str, url: str | None = None) -> None:
+        super().__init__(message)
+        self.url = url
 
 
 class HttpClient:
@@ -89,11 +97,12 @@ class HttpClient:
                 last_failure = f"status {status}"
                 continue
             if status >= 400:
-                raise FetchError(f"GET {url} failed with status {status}")
+                raise FetchError(f"GET {url} failed with status {status}", url=url)
 
             return response.content.decode("utf-8")
 
         raise FetchError(
-            f"GET {url} failed after {MAX_ATTEMPTS} attempts: {last_failure}"
+            f"GET {url} failed after {MAX_ATTEMPTS} attempts: {last_failure}",
+            url=url,
         )
 

@@ -54,18 +54,6 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _failed_url(exc: FetchError) -> str:
-    """Recover the URL a :class:`FetchError` names.
-
-    :class:`FetchError` only carries its message, and that message is always of
-    the form ``GET <url> failed ...``, so the URL is its second word.
-    """
-    parts = str(exc).split()
-    if len(parts) > 1 and parts[0] == "GET":
-        return parts[1]
-    return str(exc)
-
-
 def main(argv: list[str] | None = None, client_factory=None) -> int:
     """Crawl the listing chain and write every book to ``--out`` as a CSV.
 
@@ -95,9 +83,16 @@ def main(argv: list[str] | None = None, client_factory=None) -> int:
             writer.writerow(_row(book))
             rows += 1
     except FetchError as exc:
-        failure = f"Lỗi tại {_failed_url(exc)}: {exc}"
+        # ``str(exc)`` opens with "GET <url>", and the line already names the URL
+        # via ``exc.url``; drop that leading part so it is printed only once.
+        failure = f"Lỗi tại {exc.url}: {str(exc).removeprefix(f'GET {exc.url} ')}"
     except ParseError as exc:
-        failure = f"Lỗi tại {exc.page_url}: {exc}"
+        # ``str(exc)`` ends with "(page: <url>)", which the line already names
+        # via ``exc.page_url``; drop that trailing part for the same reason.
+        failure = (
+            f"Lỗi tại {exc.page_url}: "
+            f"{str(exc).removesuffix(f' (page: {exc.page_url})')}"
+        )
     except ShortCrawlError as exc:
         failure = (
             f"Lỗi: chỉ crawl được {exc.pages_crawled}/{exc.pages_requested} trang"

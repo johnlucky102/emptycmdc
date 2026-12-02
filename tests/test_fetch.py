@@ -33,6 +33,13 @@ class FakeClock:
         return self.value
 
 
+def test_fetch_error_carries_url():
+    exc = FetchError("boom", url="https://x.test/p")
+    assert exc.url == "https://x.test/p"
+    assert str(exc) == "boom"
+    assert FetchError("boom").url is None
+
+
 def test_get_decodes_utf8():
     session = FakeSession(FakeResponse("£51.77 O’Brien".encode("utf-8")))
     client = HttpClient(UA, session=session, sleep=lambda s: None, clock=FakeClock())
