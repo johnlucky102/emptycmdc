@@ -2,12 +2,13 @@
 
 import argparse
 import csv
+import sys
 from collections.abc import Iterator
 from decimal import Decimal
 
-from .crawl import crawl
-from .fetch import HttpClient
-from .parse import Book
+from .crawl import ShortCrawlError, crawl
+from .fetch import FetchError, HttpClient
+from .parse import Book, ParseError
 
 #: How the crawler identifies itself to books.toscrape.com.
 UA = "books-crawler/1.0 (learning project for superpowers workflow)"
@@ -53,23 +54,62 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _failed_url(exc: FetchError) -> str:
+    """Recover the URL a :class:`FetchError` names.
+
+    :class:`FetchError` only carries its message, and that message is always of
+    the form ``GET <url> failed ...``, so the URL is its second word.
+    """
+    parts = str(exc).split()
+    if len(parts) > 1 and parts[0] == "GET":
+        return parts[1]
+    return str(exc)
+
+
 def main(argv: list[str] | None = None, client_factory=None) -> int:
     """Crawl the listing chain and write every book to ``--out`` as a CSV.
 
     The file is written as the crawl yields books, so a long crawl produces a
-    usable file as it goes. ``client_factory`` is called without arguments and
-    returns the client to crawl with; when it is ``None`` an
-    :class:`~books_crawler.fetch.HttpClient` is built from ``--delay``.
+    usable file as it goes, and the rows written before a failure are kept:
+    the file is always flushed and closed before the failure is reported.
+    ``client_factory`` is called without arguments and returns the client to
+    crawl with; when it is ``None`` a :class:`~books_crawler.fetch.HttpClient`
+    is built from ``--delay``.
+
+    Returns ``0`` on a complete crawl and ``1`` when the crawl failed; the
+    failure itself is reported on stderr, with the number of rows that did make
+    it to the file.
     """
     args = _parse_args(argv)
     client = client_factory() if client_factory else HttpClient(UA, delay=args.delay)
 
     books: Iterator[Book] = crawl(client, max_pages=args.pages)
-    with open(args.out, "w", encoding="utf-8", newline="") as fh:
+
+    rows = 0
+    failure: str | None = None
+    fh = open(args.out, "w", encoding="utf-8", newline="")
+    try:
         writer = csv.DictWriter(fh, fieldnames=FIELDS)
         writer.writeheader()
         for book in books:
             writer.writerow(_row(book))
+            rows += 1
+    except FetchError as exc:
+        failure = f"Lỗi tại {_failed_url(exc)}: {exc}"
+    except ParseError as exc:
+        failure = f"Lỗi tại {exc.page_url}: {exc}"
+    except ShortCrawlError as exc:
+        failure = (
+            f"Lỗi: chỉ crawl được {exc.pages_crawled}/{exc.pages_requested} trang"
+        )
+    finally:
+        # The rows written so far have to be safely on disk before the failure
+        # is reported, so the file is closed here rather than buffered in memory.
+        fh.close()
+
+    if failure is not None:
+        print(f"Đã lưu {rows} dòng. {failure}", file=sys.stderr)
+        return 1
 
     return 0
 
